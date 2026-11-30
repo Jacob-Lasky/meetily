@@ -280,6 +280,12 @@ export function SummaryPanel({
         </div>
       </div>
 
+      {/* One scroll area for the after-call record and the summary. DO NOT
+          put AssistRecord back outside it: this column is overflow-hidden,
+          so a long after-call summary there clips everything below it and
+          nothing can scroll (the record is often taller than the window). */}
+      <div className="flex-1 min-h-0 overflow-y-auto" data-testid="summary-scroll">
+      <div className="min-h-full flex flex-col">
       <AssistRecord meetingId={meeting.id} />
 
       {isSummaryLoading ? (
@@ -297,7 +303,7 @@ export function SummaryPanel({
           error={summaryError}
         />
       ) : (
-        <div className="flex-1 overflow-y-auto overflow-x-auto min-h-0">
+        <div className="flex-1 shrink-0 overflow-x-auto">
           <div className="p-6 w-full">
             <BlockNoteSummaryView
               ref={summaryRef}
@@ -328,6 +334,8 @@ export function SummaryPanel({
           )}
         </div>
       )}
+      </div>
+      </div>
     </div>
   );
 }

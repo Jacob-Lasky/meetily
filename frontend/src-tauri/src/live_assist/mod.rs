@@ -67,7 +67,8 @@ pub const ASSIST_BRIEF_EVENT: &str = "assist-brief";
 
 /// A new compass (WORK-1156): `{ "compass": Compass, "changed": bool, "at_ms": number }`.
 /// `changed` is false when the run found nothing material (the strip does not
-/// pulse). Each event replaces the one before it.
+/// pulse). Each event replaces the one before it; `compass` null clears the
+/// strip (the Compass was turned off mid-call).
 pub const ASSIST_COMPASS_EVENT: &str = "assist-compass";
 
 const SETTINGS_STORE: &str = "live_assist.json";
@@ -816,6 +817,10 @@ async fn run<R: Runtime>(
                             // Compass turned off mid-call: the cards stop following it.
                             compass = None;
                             send_compass_context(None);
+                            let cleared = serde_json::json!({ "compass": null, "changed": false, "at_ms": chrono::Utc::now().timestamp_millis() });
+                            if let Err(e) = app.emit(ASSIST_COMPASS_EVENT, cleared) {
+                                error!("live assist: failed to clear the compass: {e}");
+                            }
                         }
                         if brief.trim().is_empty() {
                             // A cleared brief takes its cards with it, whatever
@@ -857,7 +862,8 @@ async fn run<R: Runtime>(
                             continue;
                         }
                         compass_cancel = None;
-                        if !calls_allowed(&calls_off) {
+                        if !calls_allowed(&calls_off) || !load_settings(&app).compass.enabled {
+                            // Stopped, or the Compass was turned off while this run was in flight.
                             compass_gate.on_failed(run);
                             continue;
                         }

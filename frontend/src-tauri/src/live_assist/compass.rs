@@ -142,7 +142,7 @@ impl Compass {
     /// Whether the strip should pulse: the run found something material.
     pub fn is_change(&self) -> bool {
         let c = self.changed.trim().trim_end_matches('.').to_lowercase();
-        !(c.is_empty() || c.starts_with("nothing") || c.starts_with("no change"))
+        !matches!(c.as_str(), "" | "nothing" | "nothing changed" | "nothing new" | "no change" | "no changes")
     }
 }
 
@@ -528,6 +528,8 @@ mod tests {
         assert!(!c.is_change());
         c.changed = "Nothing.".into();
         assert!(!c.is_change());
+        c.changed = "Nothing short of a pricing reset.".into();
+        assert!(c.is_change());
         c.changed = "Pipecat reference agent dropped.".into();
         assert!(c.is_change());
     }

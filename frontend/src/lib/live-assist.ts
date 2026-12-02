@@ -73,7 +73,8 @@ export interface AssistCompass {
 }
 
 export interface AssistCompassUpdate {
-  compass: AssistCompass;
+  /** Null: the Compass was turned off mid-call; the strip goes. */
+  compass: AssistCompass | null;
   /** False when the run found nothing material: the strip does not pulse. */
   changed: boolean;
   at_ms: number;

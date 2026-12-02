@@ -812,6 +812,11 @@ async fn run<R: Runtime>(
                             brief_reads += 1;
                             brief_read = None;
                         }
+                        if compass.is_some() && !load_settings(&app).compass.enabled {
+                            // Compass turned off mid-call: the cards stop following it.
+                            compass = None;
+                            send_compass_context(None);
+                        }
                         if brief.trim().is_empty() {
                             // A cleared brief takes its cards with it, whatever
                             // was read or scheduled before.

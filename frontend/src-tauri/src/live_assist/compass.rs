@@ -142,7 +142,7 @@ impl Compass {
     /// Whether the strip should pulse: the run found something material.
     pub fn is_change(&self) -> bool {
         let c = self.changed.trim().trim_end_matches('.').to_lowercase();
-        !(c.is_empty() || c == "nothing")
+        !(c.is_empty() || c.starts_with("nothing") || c.starts_with("no change"))
     }
 }
 
@@ -236,7 +236,8 @@ fn first_object(s: &str) -> Option<serde_json::Value> {
         }
         let mut stream = serde_json::Deserializer::from_str(&s[i..]).into_iter::<serde_json::Value>();
         if let Some(Ok(value)) = stream.next() {
-            if value.is_object() {
+            // The compass object, not a stray one before it.
+            if value.get("move").is_some() {
                 return Some(value);
             }
         }
@@ -506,7 +507,8 @@ mod tests {
     #[test]
     fn malformed_output_is_an_error_not_a_panic() {
         assert_eq!(parse_compass("no json here"), Err(ParseError::NoJson));
-        assert_eq!(parse_compass(r#"{"read":"r"}"#), Err(ParseError::WrongShape));
+        assert_eq!(parse_compass(r#"{"read":"r"}"#), Err(ParseError::NoJson), "an object with no move is not a compass");
+        assert_eq!(parse_compass(r#"{"read":"r","move":{}}"#), Err(ParseError::WrongShape));
         assert_eq!(parse_compass(r#"{"read":"","move":{"say":"s"}}"#), Err(ParseError::WrongShape));
         assert_eq!(parse_compass(r#"["not","an","object"]"#), Err(ParseError::NoJson));
     }

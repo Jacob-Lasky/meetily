@@ -122,7 +122,7 @@ function CompassBody({
             <ol className={`space-y-1 ${lg ? 'text-sm' : 'text-xs'}`} data-testid="compass-questions">
               {compass.line_of_questioning.map((q, i) => (
                 <li
-                  key={q}
+                  key={`${i}-${q}`}
                   className={`flex gap-2 leading-snug ${i === 0 ? 'font-semibold text-gray-900' : 'text-gray-600'}`}
                   data-first={i === 0}
                 >
@@ -134,9 +134,9 @@ function CompassBody({
           )}
           {compass.plan.length > 0 && (
             <div className="flex flex-wrap gap-1" data-testid="compass-plan">
-              {compass.plan.map((p) => (
+              {compass.plan.map((p, i) => (
                 <span
-                  key={p.item}
+                  key={`${i}-${p.item}`}
                   title={p.note ? `${p.status}: ${p.note}` : p.status}
                   className={`rounded px-1.5 py-0.5 ${lg ? 'text-xs' : 'text-[10px]'} ${STATUS_STYLE[p.status]}`}
                 >

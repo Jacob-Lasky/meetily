@@ -117,6 +117,8 @@ const MAX_RETIRED: usize = 200;
 /// ask came back at 19:30, 22:08, 24:56 and 29:13, each time a little
 /// reworded, so only an exact match was not enough.
 pub const REPEAT_JACCARD: f64 = 0.6;
+/// Fewest distinct words each text needs for the overlap rule to apply.
+const MIN_FUZZY_WORDS: usize = 6;
 
 /// Whether two normalized texts (`normalize`) are the same card: equal, or
 /// sharing at least `REPEAT_JACCARD` of their words.
@@ -126,7 +128,10 @@ pub fn is_repeat(a: &str, b: &str) -> bool {
     }
     let a: std::collections::HashSet<&str> = a.split(' ').filter(|w| !w.is_empty()).collect();
     let b: std::collections::HashSet<&str> = b.split(' ').filter(|w| !w.is_empty()).collect();
-    if a.is_empty() || b.is_empty() {
+    // Short texts differ in a word or two ("Ask about PCI scope" / "Ask about
+    // PCI timeline" share 3 of 5): below MIN_FUZZY_WORDS only an exact match
+    // is a repeat.
+    if a.len() < MIN_FUZZY_WORDS || b.len() < MIN_FUZZY_WORDS {
         return false;
     }
     let shared = a.intersection(&b).count() as f64;
@@ -549,10 +554,10 @@ mod brief_card_tests {
     #[test]
     fn the_same_brief_read_again_keeps_its_cards_and_adds_none() {
         let mut e = Engine::new(Config::default());
-        let first = e.on_brief_cards(vec![raw(CardKind::Ask, "Ask about PCI scope", ""), raw(CardKind::Fact, "Pilot is due in January", "")], 1);
+        let first = e.on_brief_cards(vec![raw(CardKind::Ask, "Ask about PCI scope for the pilot", ""), raw(CardKind::Fact, "Pilot is due in January", "")], 1);
         assert_eq!(first.added.len(), 2);
         let again = e.on_brief_cards(
-            vec![raw(CardKind::Ask, "Ask about the PCI scope", ""), raw(CardKind::Fact, "Pilot is due in January", "")],
+            vec![raw(CardKind::Ask, "Ask about the PCI scope for the pilot", ""), raw(CardKind::Fact, "Pilot is due in January", "")],
             2,
         );
         assert!(again.added.is_empty(), "no brief card comes back as a new card");
@@ -970,10 +975,20 @@ mod tests {
     }
 
     #[test]
+    fn short_cards_that_differ_in_a_word_are_both_kept() {
+        let mut e = Engine::new(Config::default());
+        e.on_line(1, Side::Them, "hello", Instant::now());
+        let a = e.on_external_cards(1, vec![raw(CardKind::Ask, "Ask about PCI scope", "")], None, 1);
+        let b = e.on_external_cards(2, vec![raw(CardKind::Ask, "Ask about PCI timeline", "")], None, 2);
+        assert_eq!((a.added.len(), b.added.len()), (1, 1));
+    }
+
+    #[test]
     fn is_repeat_uses_the_word_overlap() {
         assert!(is_repeat("a b c d e", "a b c d e"));
-        assert!(is_repeat("a b c d", "a b c d e"));
-        assert!(!is_repeat("a b c", "a x y z"));
+        assert!(is_repeat("a b c d e f", "a b c d e f g"));
+        assert!(!is_repeat("a b c d", "a b c d e"), "short texts need an exact match");
+        assert!(!is_repeat("a b c d e f", "a x y z w v"));
         assert!(!is_repeat("", "a"));
     }
 

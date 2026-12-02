@@ -225,6 +225,17 @@ async def test_context_follows_rust_lines_retractions_and_shown_cards():
     ), "retracted bleed line gone, the turn's own line not duplicated"
 
 
+async def test_the_compass_block_leads_the_user_prompt_until_replaced():
+    a, llm, _ = make()
+    a.set_compass("Compass (where this call is heading; the cards follow it):\nGoal: g\n\n")
+    a.add_line(1, "them", "What does pricing look like?")
+    a.on_end_of_turn("What does pricing look like?")
+    await settle()
+    assert llm.calls[0][1].startswith("Compass (where this call is heading; the cards follow it):\nGoal: g\n\nTranscript, oldest first:\n")
+    a.set_compass("")
+    assert not a._prompt_for("x").startswith("Compass")
+
+
 async def test_context_window_drops_old_lines():
     now = [0.0]
     a, llm, _ = make(clock=lambda: now[0])

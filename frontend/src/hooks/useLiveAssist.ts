@@ -4,12 +4,15 @@ import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import {
   ASSIST_BRIEF_EVENT,
+  ASSIST_COMPASS_EVENT,
   ASSIST_RESEARCH_EVENT,
   ASSIST_STATUS_EVENT,
   ASSIST_UPDATE_EVENT,
   ASSIST_WITHDRAW_EVENT,
   AssistBriefRead,
   AssistCard,
+  AssistCompass,
+  AssistCompassUpdate,
   AssistResearch,
   AssistStatus,
   AssistUpdate,
@@ -28,6 +31,10 @@ export interface LiveAssist {
   status: AssistStatus;
   research: AssistResearch | null;
   briefRead: AssistBriefRead | null;
+  /** The latest compass of this recording; replaced in place by each run. */
+  compass: AssistCompass | null;
+  /** Counts the runs that found something material: the strip pulses on each. */
+  compassPulse: number;
   setPinned: (card: AssistCard, pinned: boolean) => Promise<void>;
   dismiss: (card: AssistCard) => void;
 }
@@ -44,6 +51,8 @@ export function useLiveAssist(isRecording: boolean): LiveAssist {
   const [status, setStatus] = useState<AssistStatus>({ state: 'idle' });
   const [research, setResearch] = useState<AssistResearch | null>(null);
   const [briefRead, setBriefRead] = useState<AssistBriefRead | null>(null);
+  const [compass, setCompass] = useState<AssistCompass | null>(null);
+  const [compassPulse, setCompassPulse] = useState(0);
   const withdrawnRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -63,6 +72,10 @@ export function useLiveAssist(isRecording: boolean): LiveAssist {
       listen<AssistBriefRead>(ASSIST_BRIEF_EVENT, (e) =>
         setBriefRead(e.payload.state === 'cancelled' ? null : e.payload),
       ),
+      listen<AssistCompassUpdate>(ASSIST_COMPASS_EVENT, (e) => {
+        setCompass(e.payload.compass);
+        if (e.payload.changed) setCompassPulse((n) => n + 1);
+      }),
       listen<AssistStatus>(ASSIST_STATUS_EVENT, (e) => {
         setStatus(e.payload);
         if (e.payload.state === 'off') setEnabled(false);
@@ -84,6 +97,13 @@ export function useLiveAssist(isRecording: boolean): LiveAssist {
     setStatus({ state: 'idle' });
     setResearch(null);
     setBriefRead(null);
+    setCompass(null);
+    invoke<AssistCompass | null>('live_assist_get_compass')
+      .then((backend) => {
+        // A compass that arrived while this was fetched is newer: keep it.
+        if (current && backend) setCompass((prev) => prev ?? backend);
+      })
+      .catch((e) => console.error('live assist: could not load the compass', e));
     invoke<AssistCard[]>('live_assist_get_cards')
       .then((backend) => {
         if (current) setCards((prev) => mergeSynced(backend, prev, withdrawnRef.current));
@@ -92,6 +112,7 @@ export function useLiveAssist(isRecording: boolean): LiveAssist {
     return () => {
       current = false;
       setCards([]);
+      setCompass(null);
     };
   }, [isRecording]);
 
@@ -119,5 +140,5 @@ export function useLiveAssist(isRecording: boolean): LiveAssist {
     invoke('live_assist_dismiss', { id: card.id }).catch((e) => console.error('live assist: dismiss failed', e));
   }, []);
 
-  return { enabled, cards, status, research, briefRead, setPinned, dismiss };
+  return { enabled, cards, status, research, briefRead, compass, compassPulse, setPinned, dismiss };
 }

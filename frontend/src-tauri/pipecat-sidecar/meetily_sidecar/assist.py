@@ -140,6 +140,9 @@ class Assist:
         self._llm_error: str | None = "live assist is not configured yet"
         self._lines: deque[_Line] = deque()
         self._shown: list[str] = []
+        # The Compass block Rust sends (WORK-1156): goal, move, avoid, plan
+        # statuses and the card rule, prepended to each call's user prompt.
+        self._compass: str = ""
         self._call: _Call | None = None
         self._waiting_turn: tuple[str, float] | None = None
         self._next_call_id = 0
@@ -189,6 +192,9 @@ class Assist:
 
     def set_shown(self, texts: list[str]):
         self._shown = [t for t in texts if isinstance(t, str)][:MAX_SHOWN_IN_PROMPT]
+
+    def set_compass(self, context: str):
+        self._compass = context if isinstance(context, str) else ""
 
     # ---- Flux turn events on the "them" channel ---------------------------
 
@@ -254,7 +260,7 @@ class Assist:
         # the prompt then lacks only an adjacent repeat of the same words.
         if not lines or lines[-1][0] != "them" or normalize(lines[-1][1]) != normalize(turn_text):
             lines.append(("them", turn_text))
-        return user_prompt(lines, self._shown) + self._excerpts(lines, turn_text)
+        return self._compass + user_prompt(lines, self._shown) + self._excerpts(lines, turn_text)
 
     def _excerpts(self, lines: list[tuple[str, str]], turn_text: str) -> str:
         """Docs excerpts for this turn. The query is the turn; a short turn

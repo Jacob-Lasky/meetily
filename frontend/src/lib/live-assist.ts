@@ -14,6 +14,11 @@ export const ASSIST_STATUS_EVENT = 'assist-status';
 export const ASSIST_RESEARCH_EVENT = 'assist-research';
 /** Reading the meeting brief as the call opens, or after it changed (WORK-559). */
 export const ASSIST_BRIEF_EVENT = 'assist-brief';
+/**
+ * The Compass (WORK-1156): the arc of the call and where to steer next
+ * (live_assist::ASSIST_COMPASS_EVENT). Each event replaces the one before.
+ */
+export const ASSIST_COMPASS_EVENT = 'assist-compass';
 /** `AssistCard.origin` of the cards read from the meeting brief (engine::BRIEF_ORIGIN). */
 export const BRIEF_ORIGIN = 'brief';
 /** The meeting brief was saved with the meeting that stopped and cleared. */
@@ -50,6 +55,38 @@ export interface AssistWithdraw {
   ids: string[];
   reason: 'retracted' | 'evicted';
 }
+
+export type CompassPlanStatus = 'open' | 'landed' | 'pivoted' | 'dropped';
+export type CompassMoveType = 'press' | 'reframe' | 'back_off' | 'probe' | 'bridge' | 'close';
+
+/** live_assist/compass.rs `Compass`; field names are its serde names. */
+export interface AssistCompass {
+  goal: string;
+  read: string;
+  their_drivers: string[];
+  plan: { item: string; status: CompassPlanStatus; note: string }[];
+  move: { type: CompassMoveType; why: string; say: string };
+  line_of_questioning: string[];
+  avoid: string[];
+  /** What changed since the run before; "nothing" when nothing did. */
+  changed: string;
+}
+
+export interface AssistCompassUpdate {
+  compass: AssistCompass;
+  /** False when the run found nothing material: the strip does not pulse. */
+  changed: boolean;
+  at_ms: number;
+}
+
+export const MOVE_LABEL: Record<CompassMoveType, string> = {
+  press: 'Press',
+  reframe: 'Reframe',
+  back_off: 'Back off',
+  probe: 'Probe',
+  bridge: 'Bridge',
+  close: 'Close',
+};
 
 export type AssistState = 'idle' | 'thinking' | 'error' | 'off' | 'stopped';
 

@@ -168,6 +168,20 @@ impl Default for Builtin {
     }
 }
 
+/// The Compass (WORK-1156): the strip that holds the call's arc. On by
+/// default whenever Live Assist is on; this is its own switch under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CompassSetting {
+    pub enabled: bool,
+}
+
+impl Default for CompassSetting {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 impl Research {
     /// Servers the lane would use: research on, server on.
     pub fn active_servers(&self) -> Vec<&McpServer> {
@@ -190,6 +204,7 @@ pub struct AssistSettings {
     pub card_kinds: CardKinds,
     pub research: Research,
     pub builtin: Builtin,
+    pub compass: CompassSetting,
 }
 
 fn yes() -> bool {
@@ -393,6 +408,16 @@ mod tests {
         assert!(s.validate(1).is_ok(), "one more brief character: the overview steps out, the save passes");
         assert_eq!(s.context_chars(1), MAX_CONTEXT_CHARS - overview + 1);
         assert!(s.validate(overview + 1).is_err(), "own context and brief alone over the limit");
+    }
+
+    #[test]
+    fn the_compass_is_on_by_default_and_for_settings_saved_before_it_existed() {
+        assert!(AssistSettings::default().compass.enabled);
+        let old = AssistSettings::from_stored(serde_json::json!({ "aboutMe": "x" })).unwrap();
+        assert!(old.compass.enabled);
+        let off = AssistSettings::from_stored(serde_json::json!({ "compass": { "enabled": false } })).unwrap();
+        assert!(!off.compass.enabled);
+        assert_eq!(serde_json::to_value(AssistSettings::default()).unwrap()["compass"]["enabled"], true);
     }
 
     #[test]

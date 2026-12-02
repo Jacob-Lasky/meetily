@@ -5,7 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { homeDir } from '@tauri-apps/api/path';
 import { toast } from 'sonner';
-import { BookOpen, Bot, FileText, Plug, Plus, RotateCcw, Trash2, Upload, UserRound, Wrench } from 'lucide-react';
+import { BookOpen, Bot, Compass, FileText, Plug, Plus, RotateCcw, Trash2, Upload, UserRound, Wrench } from 'lucide-react';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Switch } from './ui/switch';
@@ -259,6 +259,28 @@ export function AIAssistSettings() {
             );
           })}
         </div>
+      </div>
+
+      <div className={section}>
+        <h3 className={heading}>
+          <Compass className="h-5 w-5 text-gray-600" /> Compass
+        </h3>
+        <p className={help}>
+          A strip at the top of the panel that holds the arc of the call: what is going on, where to steer next, and a
+          line of questions that build on each other. The cards follow it. It reads the whole transcript every so often
+          (at most once every 45 s) with the AI Assist model.
+        </p>
+        <label className="flex items-start gap-3 rounded border border-gray-200 p-3">
+          <Switch
+            checked={form.compass.enabled}
+            aria-label="Compass"
+            onCheckedChange={(v) => update({ compass: { enabled: v } })}
+          />
+          <span>
+            <span className="block text-sm font-medium text-gray-900">Show the Compass</span>
+            <span className="block text-xs text-gray-500">On whenever Live Assist is on.</span>
+          </span>
+        </label>
       </div>
 
       <ResearchSection form={form} update={update} engine={engine} revision={revision} />

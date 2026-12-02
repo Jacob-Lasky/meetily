@@ -877,6 +877,7 @@ pub fn run() {
             live_assist::live_assist_get_enabled,
             live_assist::live_assist_set_enabled,
             live_assist::live_assist_get_cards,
+            live_assist::live_assist_get_compass,
             live_assist::live_assist_dismiss,
             live_assist::live_assist_set_pinned,
             live_assist::live_assist_get_pinned,

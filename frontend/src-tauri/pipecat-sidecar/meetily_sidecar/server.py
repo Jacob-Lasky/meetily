@@ -252,6 +252,8 @@ def handle_control(assist: Assist, msg: dict[str, Any]):
         assist.retract(int(msg["seq"]))
     elif kind == "shown":
         assist.set_shown(list(msg.get("texts") or []))
+    elif kind == "compass":
+        assist.set_compass(str(msg.get("context") or ""))
 
 
 def _configure_docs(assist: Assist, raw: Any):

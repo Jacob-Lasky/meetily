@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Loader2, PanelRightClose, PanelRightOpen, Sparkles, TriangleAlert } from 'lucide-react';
 import { MeetingBrief } from './MeetingBrief';
+import { CompassStrip } from './CompassStrip';
 import { AssistCardView, AssistStatusLines, RecordingViewToggle } from './LiveAssistParts';
 import { TranscriptPanel } from '@/app/_components/TranscriptPanel';
 import { useTranscripts } from '@/contexts/TranscriptContext';
@@ -123,6 +124,7 @@ export function AssistModeView({
           <RecordingViewToggle view={view} onChange={onViewChange} />
         </div>
         {!transcriptOpen && <TranscriptStrip onExpand={() => showTranscript(true)} />}
+        <CompassStrip assist={assist} size="lg" />
         <AssistStatusLines assist={assist} isRecording={isRecording} />
         <MeetingBrief defaultOpen={!isRecording} autoOpen={!isRecording} />
         <div className="flex-1 overflow-y-auto px-6 pt-5 pb-36" data-testid="assist-mode-cards">

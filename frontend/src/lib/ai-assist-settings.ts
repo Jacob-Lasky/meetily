@@ -40,6 +40,8 @@ export interface AssistSettings {
   research: { enabled: boolean; servers: McpServer[] };
   /** Knowledge and research that ship with the app (settings.rs `Builtin`). */
   builtin: { deepgramOverview: boolean; deepgramDocs: boolean; pipecatDailyDocs: boolean };
+  /** The Compass strip (settings.rs `CompassSetting`); on by default. */
+  compass: { enabled: boolean };
 }
 
 export interface PromptPreview {
@@ -85,6 +87,7 @@ export const DEFAULT_SETTINGS: AssistSettings = {
   cardKinds: { answer: true, ask: true, fact: true, todo: true },
   research: { enabled: true, servers: [] },
   builtin: { deepgramOverview: true, deepgramDocs: true, pipecatDailyDocs: true },
+  compass: { enabled: true },
 };
 
 /** Same as settings.rs BUILTIN_DOCS_NAME: user servers cannot take it. */

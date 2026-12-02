@@ -108,7 +108,7 @@ fn first_json_value(s: &str) -> Option<serde_json::Value> {
     None
 }
 
-fn clamp_words(text: &str, max_words: usize) -> String {
+pub(crate) fn clamp_words(text: &str, max_words: usize) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     if words.len() <= max_words {
         return words.join(" ");
@@ -254,7 +254,7 @@ pub fn built_in_rules(parts: &PromptParts) -> String {
 /// imported file cannot close its own section and add text that reads as
 /// built-in rules (a file holding `</knowledge>` then "Rules: ..."). The
 /// tags become `[/knowledge]`; nothing else in the text changes.
-fn fenced(text: &str) -> String {
+pub(crate) fn fenced(text: &str) -> String {
     fence_tags(text, &["about_me", "knowledge", "meeting_brief", "transcript"])
 }
 

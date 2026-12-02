@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Loader2, Sparkles, TriangleAlert } from 'lucide-react';
 import { MeetingBrief } from './MeetingBrief';
+import { CompassStrip } from './CompassStrip';
 import { AssistCardView, AssistStatusLines, RecordingViewToggle } from './LiveAssistParts';
 import type { LiveAssist } from '@/hooks/useLiveAssist';
 import type { RecordingView } from '@/lib/recording-view';
@@ -73,6 +74,7 @@ export function LiveAssistPanel({
           <ChevronRight className="w-4 h-4" />
         </button>
       </div>
+      <CompassStrip assist={assist} size="sm" />
       <MeetingBrief defaultOpen={!isRecording} />
       <AssistStatusLines assist={assist} isRecording={isRecording} />
       <div className="flex-1 overflow-y-auto p-3 space-y-2 pb-28">

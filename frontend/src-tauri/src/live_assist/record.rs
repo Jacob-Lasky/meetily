@@ -7,6 +7,9 @@
 //!   span of transcript Live Assist was following when it arrived; later
 //!   events record a card taken back (its line was retracted as bleed),
 //!   pushed off the panel, dismissed, or pinned.
+//! - `live-assist-compass.jsonl`: every compass the Compass lane produced
+//!   (WORK-1156), one `{ at_ms, compass }` line each, oldest first; the
+//!   after-call summary reads the last one as context.
 //! - `live-assist-after-call.json`: one more call once the recording stops,
 //!   over the full transcript plus the meeting brief (`cards::after_call_*`).
 //!
@@ -23,10 +26,42 @@ use log::{error, warn};
 use serde::{Deserialize, Serialize};
 
 use super::cards::Side;
+use super::compass::Compass;
 use super::engine::Card;
 
 pub const CARDS_FILE: &str = "live-assist-cards.jsonl";
 pub const AFTER_CALL_FILE: &str = "live-assist-after-call.json";
+pub const COMPASS_FILE: &str = "live-assist-compass.jsonl";
+
+/// One line of `COMPASS_FILE`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompassEvent {
+    pub at_ms: i64,
+    pub compass: Compass,
+}
+
+/// Append a compass to the meeting folder's `COMPASS_FILE`. Like the card
+/// log, one O_APPEND write per line; the caller logs a failure and goes on
+/// (the call matters more than its record).
+pub fn append_compass(folder: &Path, event: &CompassEvent) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(event)?;
+    line.push(b'\n');
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(folder.join(COMPASS_FILE))?;
+    file.write_all(&line)?;
+    file.flush()
+}
+
+/// The newest compass kept with a meeting; None when there is none. A
+/// half-written last line (killed app) is skipped, the line before it counts.
+pub fn read_last_compass(folder: &Path) -> Result<Option<CompassEvent>, String> {
+    let path = folder.join(COMPASS_FILE);
+    let body = match std::fs::read_to_string(&path) {
+        Ok(body) => body,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("could not read {}: {e}", path.display())),
+    };
+    Ok(body.lines().rev().find_map(|line| serde_json::from_str::<CompassEvent>(line).ok()))
+}
 
 /// One transcript line, as the record cites it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -387,6 +422,24 @@ mod tests {
         log.append(&CardEvent::Dismissed { at_ms: 1, id: "a".into() });
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
         assert_eq!(read_after_call(dir.path()), Ok(None));
+    }
+
+    fn compass_event(at_ms: i64, read: &str) -> CompassEvent {
+        let raw = format!(r#"{{"read":"{read}","move":{{"type":"probe","why":"w","say":"s"}}}}"#);
+        CompassEvent { at_ms, compass: super::super::compass::parse_compass(&raw).unwrap() }
+    }
+
+    #[test]
+    fn compasses_are_appended_and_the_last_one_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_last_compass(dir.path()).unwrap(), None);
+        append_compass(dir.path(), &compass_event(1, "first")).unwrap();
+        append_compass(dir.path(), &compass_event(2, "second")).unwrap();
+        assert_eq!(read_last_compass(dir.path()).unwrap().unwrap().compass.read, "second");
+        // A half-written last line is skipped.
+        let mut f = std::fs::OpenOptions::new().append(true).open(dir.path().join(COMPASS_FILE)).unwrap();
+        f.write_all(b"{\"at_ms\":3,\"comp").unwrap();
+        assert_eq!(read_last_compass(dir.path()).unwrap().unwrap().compass.read, "second");
     }
 
     #[test]

@@ -101,6 +101,37 @@ pub struct Engine {
     /// Texts of cards Me dismissed, newest first (at most
     /// MAX_SHOWN_IN_PROMPT): not suggested again.
     dismissed: VecDeque<String>,
+    /// Texts of every card taken off the panel without Me dismissing it
+    /// (evicted by newer cards), and of every card Me dismissed, newest
+    /// first, kept only to stop near-repeats (`REPEAT_JACCARD`). Longer than
+    /// `dismissed`, which is also sent with each call.
+    retired: VecDeque<String>,
+}
+
+/// Most texts kept in `Engine::retired`.
+const MAX_RETIRED: usize = 200;
+
+/// A new card is dropped when the words of its text overlap a card already
+/// shown, dismissed or evicted by this share or more (Jaccard index over the
+/// normalized word sets). Measured on the Colektia call (WORK-1156): the same
+/// ask came back at 19:30, 22:08, 24:56 and 29:13, each time a little
+/// reworded, so only an exact match was not enough.
+pub const REPEAT_JACCARD: f64 = 0.6;
+
+/// Whether two normalized texts (`normalize`) are the same card: equal, or
+/// sharing at least `REPEAT_JACCARD` of their words.
+pub fn is_repeat(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let a: std::collections::HashSet<&str> = a.split(' ').filter(|w| !w.is_empty()).collect();
+    let b: std::collections::HashSet<&str> = b.split(' ').filter(|w| !w.is_empty()).collect();
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let shared = a.intersection(&b).count() as f64;
+    let all = a.union(&b).count() as f64;
+    shared / all >= REPEAT_JACCARD
 }
 
 /// Result of applying a call's output.
@@ -243,7 +274,19 @@ impl Engine {
     /// came from a brief that has since changed. Those ids are returned with
     /// the evicted ones. Dismissed texts stay suppressed, as for any card.
     pub fn on_brief_cards(&mut self, raw: Vec<RawCard>, created_at_ms: i64) -> Applied {
-        let mut replaced = self.withdraw_brief_cards();
+        // A brief card the new read repeats stays where it is: the same brief
+        // read again (assist turned off and on) must neither bring its cards
+        // back as new ones nor take the old ones away (WORK-1156).
+        let fresh: Vec<String> = raw.iter().map(|c| normalize(&c.text)).collect();
+        let mut replaced = Vec::new();
+        self.cards.retain(|c| {
+            let old = !c.pinned && c.origin.as_deref() == Some(BRIEF_ORIGIN);
+            if old && !fresh.iter().any(|f| is_repeat(&normalize(&c.text), f)) {
+                replaced.push(c.id.clone());
+                return false;
+            }
+            true
+        });
         let mut applied = self.add_cards_with("assist-brief", |_| Some(BRIEF_SOURCE_SEQ), &[], raw, created_at_ms);
         let ids: Vec<String> = applied.added.iter().map(|c| c.id.clone()).collect();
         for card in self.cards.iter_mut().filter(|c| ids.contains(&c.id)) {
@@ -311,8 +354,8 @@ impl Engine {
                 continue;
             }
             let norm = normalize(&card.text);
-            let repeat = self.cards.iter().chain(added.iter()).any(|c: &Card| normalize(&c.text) == norm)
-                || self.dismissed.iter().any(|t| normalize(t) == norm);
+            let repeat = self.cards.iter().chain(added.iter()).any(|c: &Card| is_repeat(&normalize(&c.text), &norm))
+                || self.dismissed.iter().chain(self.retired.iter()).any(|t| is_repeat(&normalize(t), &norm));
             if repeat {
                 continue;
             }
@@ -344,6 +387,7 @@ impl Engine {
     /// their ids. Run after adding cards and after an unpin.
     pub fn evict_overflow(&mut self) -> Vec<String> {
         let mut evicted = Vec::new();
+        let mut gone_texts = Vec::new();
         let mut unpinned = 0;
         let max = self.cfg.max_unpinned_cards;
         self.cards.retain(|c| {
@@ -353,10 +397,14 @@ impl Engine {
             unpinned += 1;
             if unpinned > max {
                 evicted.push(c.id.clone());
+                gone_texts.push(c.text.clone());
                 return false;
             }
             true
         });
+        for text in gone_texts {
+            self.retire(text);
+        }
         evicted
     }
 
@@ -371,9 +419,15 @@ impl Engine {
             return false;
         };
         let card = self.cards.remove(pos);
+        self.retire(card.text.clone());
         self.dismissed.push_front(card.text);
         self.dismissed.truncate(MAX_SHOWN_IN_PROMPT);
         true
+    }
+
+    fn retire(&mut self, text: String) {
+        self.retired.push_front(text);
+        self.retired.truncate(MAX_RETIRED);
     }
 
     /// Pin or unpin a card. A pinned card moves to the very top; an
@@ -490,6 +544,20 @@ mod brief_card_tests {
         assert_eq!(e.withdraw_brief_cards(), vec![first.added[0].id.clone()]);
         let texts: Vec<&str> = e.cards().iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, vec!["b", "send pricing"]);
+    }
+
+    #[test]
+    fn the_same_brief_read_again_keeps_its_cards_and_adds_none() {
+        let mut e = Engine::new(Config::default());
+        let first = e.on_brief_cards(vec![raw(CardKind::Ask, "Ask about PCI scope", ""), raw(CardKind::Fact, "Pilot is due in January", "")], 1);
+        assert_eq!(first.added.len(), 2);
+        let again = e.on_brief_cards(
+            vec![raw(CardKind::Ask, "Ask about the PCI scope", ""), raw(CardKind::Fact, "Pilot is due in January", "")],
+            2,
+        );
+        assert!(again.added.is_empty(), "no brief card comes back as a new card");
+        assert!(again.evicted.is_empty(), "and none of the old ones is taken away");
+        assert_eq!(e.cards().len(), 2);
     }
 
     #[test]
@@ -872,6 +940,41 @@ mod tests {
         assert_eq!(c2.shown, vec!["Budget?".to_string()], "the model is told about it");
         let applied = e.on_call_done(c2.call_id, vec![raw(CardKind::Ask, "budget", "b")], 0);
         assert!(applied.added.is_empty(), "and a repeat is dropped anyway");
+    }
+
+    #[test]
+    fn jaccard_drops_a_reworded_repeat_of_a_shown_card() {
+        let mut e = Engine::new(Config::default());
+        e.on_line(1, Side::Them, "hello", Instant::now());
+        let a = e.on_external_cards(1, vec![raw(CardKind::Ask, "What did ElevenLabs handle that your LiveKit setup does not?", "")], None, 1);
+        assert_eq!(a.added.len(), 1);
+        let b = e.on_external_cards(2, vec![raw(CardKind::Ask, "What did ElevenLabs handle that your LiveKit setup doesn't?", "")], None, 2);
+        assert!(b.added.is_empty());
+        let c = e.on_external_cards(3, vec![raw(CardKind::Ask, "Which accents matter most for the pilot?", "")], None, 3);
+        assert_eq!(c.added.len(), 1, "a different ask still gets through");
+    }
+
+    #[test]
+    fn a_dismissed_card_blocks_its_reworded_repeat_even_after_ten_more_dismissals() {
+        let mut e = Engine::new(Config::default());
+        e.on_line(1, Side::Them, "hello", Instant::now());
+        let first = e.on_external_cards(1, vec![raw(CardKind::Ask, "Can you send sample collection scripts for the accent test?", "")], None, 1);
+        assert!(e.dismiss(&first.added[0].id));
+        for n in 0..12u64 {
+            let r = e.on_external_cards(10 + n, vec![raw(CardKind::Fact, &format!("unrelated fact number {n} about topic{n}"), "")], None, 5);
+            let id = r.added[0].id.clone();
+            assert!(e.dismiss(&id));
+        }
+        let again = e.on_external_cards(99, vec![raw(CardKind::Ask, "Can you send the sample collection scripts for the accent test", "")], None, 9);
+        assert!(again.added.is_empty());
+    }
+
+    #[test]
+    fn is_repeat_uses_the_word_overlap() {
+        assert!(is_repeat("a b c d e", "a b c d e"));
+        assert!(is_repeat("a b c d", "a b c d e"));
+        assert!(!is_repeat("a b c", "a x y z"));
+        assert!(!is_repeat("", "a"));
     }
 
     #[test]

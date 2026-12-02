@@ -20,6 +20,7 @@
 //! rolling back to that build is the documented recovery path.
 
 pub mod cards;
+pub mod compass;
 pub mod engine;
 pub mod mcp_probe;
 pub mod record;
@@ -44,6 +45,7 @@ use crate::state::AppState;
 use crate::summary::llm_client::{generate_completion, CompletionOptions};
 use crate::summary::llm_target::LlmTarget;
 use cards::{keep_kinds, parse_cards, PromptParts, Side};
+use compass::Compass;
 use engine::{Card, Config, Engine, BRIEF_SOURCE_SEQ};
 use record::{AfterCall, AfterCallStatus, CardEvent, CardLog, Span, SpanLine};
 use settings::{AssistSettings, McpTransport, BRIEF_KEY, SETTINGS_KEY};
@@ -63,6 +65,11 @@ pub const ASSIST_RESEARCH_EVENT: &str = "assist-research";
 /// assist turned off); the panel drops its "Reading" line.
 pub const ASSIST_BRIEF_EVENT: &str = "assist-brief";
 
+/// A new compass (WORK-1156): `{ "compass": Compass, "changed": bool, "at_ms": number }`.
+/// `changed` is false when the run found nothing material (the strip does not
+/// pulse). Each event replaces the one before it.
+pub const ASSIST_COMPASS_EVENT: &str = "assist-compass";
+
 const SETTINGS_STORE: &str = "live_assist.json";
 const ENABLED_KEY: &str = "enabled";
 /// Pinned cards, in the meeting folder.
@@ -72,6 +79,10 @@ const DOCS_KB_DIR: &str = "docs-kb";
 
 /// Whole-call limit. A slower answer is stale by the time it lands.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+/// A compass run reads the whole transcript: 13 to 20 s measured on the
+/// Colektia call at up to 32k characters in. It never blocks a card call.
+const COMPASS_TIMEOUT: Duration = Duration::from_secs(60);
+const COMPASS_MAX_TOKENS: u32 = 2048;
 /// 3 cards x 25 words of JSON is ~250 tokens; headroom for a model that
 /// thinks anyway after the thinking-off retry.
 const CLAUDE_MAX_TOKENS: u32 = 1024;
@@ -114,6 +125,9 @@ enum Msg {
     Line { seq: u64, side: Side, text: String, start_s: f64, end_s: f64 },
     Retract(u64),
     CallDone { call_id: u64, result: Result<String, String> },
+    /// The compass run numbered `run` finished.
+    CompassDone { run: u64, result: Result<String, String> },
+    Compass(oneshot::Sender<Option<Compass>>),
     /// The meeting-brief read numbered `read` finished; `chars` is the
     /// length of the brief it read, for the status line.
     BriefRead { read: u64, chars: usize, result: Result<String, String> },
@@ -213,12 +227,43 @@ fn emit_withdraw<R: Runtime>(app: &AppHandle<R>, ids: Vec<String>, reason: &str)
 struct CallRecord {
     log: CardLog,
     /// Final transcript lines by sequence id, for the line each card cites.
+    /// A retracted line leaves it (`retract`).
     lines: HashMap<u64, SpanLine>,
+    folder: Option<PathBuf>,
+    warned_compass: bool,
 }
 
 impl CallRecord {
     fn new(folder: Option<&Path>) -> Self {
-        Self { log: CardLog::new(folder), lines: HashMap::new() }
+        Self { log: CardLog::new(folder), lines: HashMap::new(), folder: folder.map(Path::to_path_buf), warned_compass: false }
+    }
+
+    /// A line was taken back as bleed: the compass must not read it either.
+    fn retract(&mut self, seq: u64) {
+        self.lines.remove(&seq);
+    }
+
+    /// The whole transcript so far, in start-time order (as the after-call
+    /// summary reads it; see `record::read_transcript`).
+    fn transcript(&self) -> Vec<&SpanLine> {
+        let mut lines: Vec<&SpanLine> = self.lines.values().collect();
+        lines.sort_by(|a, b| a.start_s.total_cmp(&b.start_s).then(a.seq.cmp(&b.seq)));
+        lines
+    }
+
+    /// Keep a compass with the meeting. A failed write is logged once per run
+    /// of failures; the compass is still shown.
+    fn compass(&mut self, compass: &Compass, at_ms: i64) {
+        let Some(folder) = &self.folder else { return };
+        match record::append_compass(folder, &record::CompassEvent { at_ms, compass: compass.clone() }) {
+            Ok(()) => self.warned_compass = false,
+            Err(e) => {
+                if !self.warned_compass {
+                    error!("live assist: could not record the compass in {}: {e}", folder.display());
+                }
+                self.warned_compass = true;
+            }
+        }
     }
 
     fn on_line(&mut self, seq: u64, side: Side, text: &str, start_s: f64, end_s: f64) {
@@ -425,6 +470,12 @@ fn to_sidecar(message: serde_json::Value) {
 }
 
 use record::side_name;
+
+/// The compass for the Pipecat sidecar's card calls (their user prompt is
+/// built in Python): `context` is `compass::card_context`, empty for none.
+fn send_compass_context(compass: Option<&Compass>) {
+    to_sidecar(serde_json::json!({ "type": "compass", "context": compass::card_context(compass) }));
+}
 
 fn send_shown(engine: &Engine) {
     to_sidecar(serde_json::json!({ "type": "shown", "texts": engine.shown_texts() }));
@@ -670,6 +721,12 @@ async fn run<R: Runtime>(
     let mut brief_reads: u64 = 0;
     let mut brief_cancel: Option<CancellationToken> = None;
     let mut call_record = CallRecord::new(folder.as_deref());
+    // The Compass lane (WORK-1156): when a run starts, the compass it last
+    // produced, and the cancel token of the run in flight. Separate from the
+    // card calls: it never blocks one.
+    let mut compass_gate = compass::Gate::default();
+    let mut compass: Option<Compass> = None;
+    let mut compass_cancel: Option<CancellationToken> = None;
     // Set by Msg::Stop: whether the after-call summary runs at the end.
     let mut run_after_call_at_end = false;
 
@@ -688,11 +745,13 @@ async fn run<R: Runtime>(
                         }
                         call_record.on_line(seq, side, &text, start_s, end_s);
                         engine.on_line(seq, side, &text, Instant::now());
+                        compass_gate.on_line(side, Instant::now());
                     }
                     Msg::Retract(seq) => {
                         if attached.is_some() {
                             to_sidecar(serde_json::json!({ "type": "retract", "seq": seq }));
                         }
+                        call_record.retract(seq);
                         let had_pins = !engine.pinned().is_empty();
                         let withdrawn = engine.on_retract(seq);
                         info!("live assist: transcript line {seq} retracted, withdrawing {} card(s)", withdrawn.len());
@@ -724,6 +783,7 @@ async fn run<R: Runtime>(
                             to_sidecar(serde_json::json!({ "type": "line", "seq": line.seq, "side": side_name(line.side), "text": line.text }));
                         }
                         send_shown(&engine);
+                        send_compass_context(compass.as_ref());
                     }
                     Msg::SidecarDetached(generation) => {
                         if attached == Some(generation) {
@@ -786,6 +846,46 @@ async fn run<R: Runtime>(
                         let since_final = trigger.filter(|(id, _)| *id == call_id).map(|(_, at)| at.elapsed());
                         apply_result(&app, &mut engine, &mut call_record, call_id, result, since_final);
                     }
+                    Msg::CompassDone { run, result } => {
+                        if compass_gate.in_flight() != Some(run) {
+                            // Cancelled (assist off, Stop) before it returned.
+                            continue;
+                        }
+                        compass_cancel = None;
+                        if !calls_allowed(&calls_off) {
+                            compass_gate.on_failed(run);
+                            continue;
+                        }
+                        let parsed = result.and_then(|output| {
+                            // DO NOT log the output: it is built from the meeting.
+                            compass::parse_compass(&output).map_err(|e| format!("{e} ({} chars)", output.chars().count()))
+                        });
+                        match parsed {
+                            Ok(next) => {
+                                compass_gate.on_done(run);
+                                let at_ms = chrono::Utc::now().timestamp_millis();
+                                call_record.compass(&next, at_ms);
+                                let changed = next.is_change();
+                                info!("live assist: compass run {run} done (move {}, changed={changed})", next.next_move.kind_name());
+                                if let Err(e) = app.emit(
+                                    ASSIST_COMPASS_EVENT,
+                                    serde_json::json!({ "compass": next, "changed": changed, "at_ms": at_ms }),
+                                ) {
+                                    error!("live assist: failed to emit the compass: {e}");
+                                }
+                                send_compass_context(Some(&next));
+                                compass = Some(next);
+                            }
+                            Err(e) => {
+                                // The strip keeps the compass it has.
+                                warn!("live assist: compass run {run} failed: {e}");
+                                compass_gate.on_failed(run);
+                            }
+                        }
+                    }
+                    Msg::Compass(reply) => {
+                        let _ = reply.send(compass.clone());
+                    }
                     Msg::BriefRead { read, chars, result } => {
                         if read != brief_reads || !calls_allowed(&calls_off) {
                             // Superseded by a newer read, or assist went off or
@@ -802,6 +902,8 @@ async fn run<R: Runtime>(
                                 });
                                 let raw = keep_kinds(raw, &load_settings(&app).card_kinds.enabled());
                                 let applied = engine.on_brief_cards(raw, chrono::Utc::now().timestamp_millis());
+                                // The compass reads the brief too: run it once the brief is applied.
+                                compass_gate.on_brief_applied();
                                 info!("live assist: brief read {read} added {} card(s)", applied.added.len());
                                 call_record.shown(&app, &engine, &applied.added);
                                 call_record.withdrawn(&app, applied.evicted, "evicted");
@@ -870,6 +972,12 @@ async fn run<R: Runtime>(
                     engine.on_call_failed(id);
                 }
             }
+            if let Some(token) = compass_cancel.take() {
+                token.cancel();
+                if let Some(id) = compass_gate.in_flight() {
+                    compass_gate.on_failed(id);
+                }
+            }
         }
         // The status reports the setting, not Stop: the UI mirrors it.
         let enabled = ENABLED.load(Ordering::SeqCst);
@@ -913,12 +1021,44 @@ async fn run<R: Runtime>(
                 });
             }
         }
+        // The Compass lane: after a Them turn settles (45 s apart, 3 new lines)
+        // and once when the brief is applied, on both engines. The setting is
+        // read only when a run would start.
+        if allowed {
+            if let Some(run) = compass_gate.poll(Instant::now(), || load_settings(&app).compass.enabled) {
+                let token = calls_off.child_token();
+                compass_cancel = Some(token.clone());
+                let (transcript, clipped) = cards::after_call_user_prompt(
+                    call_record.transcript().into_iter().map(|l| (record::side_from_name(&l.side), l.start_s, l.text.as_str())),
+                    compass::MAX_TRANSCRIPT_CHARS,
+                );
+                let prompt = compass::user_prompt(&load_brief(&app), compass.as_ref(), &transcript);
+                info!("live assist: compass run {run} over {} chars of transcript (oldest left out: {clipped})", transcript.len());
+                let app = app.clone();
+                let tx = tx.clone();
+                tauri::async_runtime::spawn(async move {
+                    let started = Instant::now();
+                    let result = match tokio::time::timeout(COMPASS_TIMEOUT, call_compass(&app, &prompt, &token)).await {
+                        Ok(result) => result,
+                        Err(_) => Err(format!("timed out after {} s", COMPASS_TIMEOUT.as_secs())),
+                    };
+                    info!("live assist: compass run {run} finished in {} ms (ok={})", started.elapsed().as_millis(), result.is_ok());
+                    let _ = tx.send(Msg::CompassDone { run, result });
+                });
+            }
+        }
         if let Some(request) = engine.poll(Instant::now(), allowed && attached.is_none()) {
             let token = calls_off.child_token();
             cancel = Some(token.clone());
-            let prompt = cards::user_prompt(
-                request.lines.iter().map(|l| (l.side, l.text.as_str())),
-                request.shown.iter().map(String::as_str),
+            // The cards follow the compass: its goal, move, avoid list and plan
+            // statuses go in the USER prompt, so the cached system prompt stays fixed.
+            let prompt = format!(
+                "{}{}",
+                compass::card_context(compass.as_ref()),
+                cards::user_prompt(
+                    request.lines.iter().map(|l| (l.side, l.text.as_str())),
+                    request.shown.iter().map(String::as_str),
+                )
             );
             let call_id = request.call_id;
             let last_final = request.lines.iter().rev().find(|l| l.side == Side::Them).map(|l| l.at);
@@ -947,6 +1087,9 @@ async fn run<R: Runtime>(
         token.cancel();
     }
     if let Some(token) = brief_cancel.take() {
+        token.cancel();
+    }
+    if let Some(token) = compass_cancel.take() {
         token.cancel();
     }
     // The brief was for this call: kept with the meeting, then cleared so it
@@ -1181,6 +1324,21 @@ async fn call_llm<R: Runtime>(app: &AppHandle<R>, prompt: &str, cancel: &Cancell
     complete(app, &target, &model, &system, prompt, Some(cancel), &options).await
 }
 
+/// One compass run: the fixed system prompt (cacheable), the brief, the
+/// previous compass and the transcript so far in the user prompt. The AI
+/// Assist model, thinking off.
+async fn call_compass<R: Runtime>(app: &AppHandle<R>, prompt: &str, cancel: &CancellationToken) -> Result<String, String> {
+    let settings = load_settings(app);
+    let (_, model, target) = assist_target(app, &settings).await?;
+    let options = CompletionOptions {
+        claude_max_tokens: COMPASS_MAX_TOKENS,
+        claude_thinking_off: true,
+        claude_cache_system: true,
+        timeout: COMPASS_TIMEOUT,
+    };
+    complete(app, &target, &model, compass::SYSTEM_PROMPT, prompt, Some(cancel), &options).await
+}
+
 /// One completion on `target`: the one place assist calls reach
 /// `generate_completion`.
 async fn complete<R: Runtime>(
@@ -1363,6 +1521,15 @@ async fn write_after_call_now<R: Runtime>(app: &AppHandle<R>, folder: &Path, bri
                 cards::AFTER_CALL_MAX_TRANSCRIPT_CHARS,
             ),
         )
+    };
+    // The last compass the call produced goes in as context (WORK-1156).
+    let prompt = match record::read_last_compass(folder) {
+        Ok(Some(event)) => format!("{prompt}\n{}", compass::after_call_context(&event.compass)),
+        Ok(None) => prompt,
+        Err(e) => {
+            warn!("live assist: after-call summary without the compass: {e}");
+            prompt
+        }
     };
     let target = assist_target(app, &settings).await;
     let (provider, model) = match &target {
@@ -1719,6 +1886,16 @@ pub async fn live_assist_get_cards() -> Vec<Card> {
         return Vec::new();
     }
     rx.await.unwrap_or_default()
+}
+
+/// The running session's latest compass, for a panel that mounted after it
+/// was emitted (navigating back mid-recording). None: none yet, or not recording.
+#[tauri::command]
+pub async fn live_assist_get_compass() -> Option<Compass> {
+    let tx = session_tx()?;
+    let (reply, rx) = oneshot::channel();
+    tx.send(Msg::Compass(reply)).ok()?;
+    rx.await.ok().flatten()
 }
 
 #[tauri::command]

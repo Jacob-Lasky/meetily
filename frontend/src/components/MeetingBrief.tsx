@@ -78,10 +78,12 @@ export function MeetingBrief({
       .then((b) => {
         // A box that unmounted mid-call left its unsent edits: keep editing them.
         const carried = takeCarriedDraft();
-        const draft = carried !== null && recordingRef.current ? carried : b;
+        const draft = carried ?? b;
         latest.current = draft;
         markApplied(b);
         setBrief(draft);
+        // Left behind by a call that has since ended: save it now rather than lose it.
+        if (carried !== null && !recordingRef.current && carried !== b) change(carried);
         if (draft && autoOpenRef.current) setOpen(true);
       })
       .catch((e) => console.error('ai assist: could not load the brief', e));

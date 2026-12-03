@@ -11,6 +11,14 @@
 
 import type { AssistBriefRead } from './live-assist';
 
+/**
+ * After a send the backend waits BRIEF_SETTLE (5 s, live_assist/mod.rs) before
+ * it starts the read, so no `reading` event arrives at once. The status says
+ * "Reading your update…" through that wait, and gives up after this long when
+ * no read comes (assist turned off): then it falls back to "using this".
+ */
+export const READ_WAIT_MS = 9_000;
+
 export type BriefTone = 'none' | 'pending' | 'busy' | 'ok' | 'error';
 
 export interface BriefStatus {
@@ -26,6 +34,8 @@ export interface BriefStatusInput {
   applied: string;
   /** An apply (`ai_assist_set_brief`) is in flight. */
   applying: boolean;
+  /** Sent, and a read is expected (within READ_WAIT_MS) but has not reported yet. */
+  awaitingRead: boolean;
   /** The apply failed; its message. */
   applyError: string | null;
   /** The latest brief read since the last apply, if any. */
@@ -48,7 +58,7 @@ export function briefStatus(i: BriefStatusInput): BriefStatus {
       ? { text: `Could not send: ${i.applyError}`, tone: 'error' }
       : { text: 'Not sent yet', tone: 'pending' };
   }
-  if (i.applying || i.read?.state === 'reading') {
+  if (i.applying || (i.awaitingRead && !i.read) || i.read?.state === 'reading') {
     return { text: 'Reading your update…', tone: 'busy' };
   }
   if (i.read?.state === 'error') {

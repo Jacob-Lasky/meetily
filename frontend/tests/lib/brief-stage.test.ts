@@ -13,6 +13,7 @@ const base: BriefStatusInput = {
   draft: 'agenda',
   applied: 'agenda',
   applying: false,
+  awaitingRead: false,
   applyError: null,
   read: null,
   saved: false,
@@ -33,6 +34,13 @@ describe('brief staging while recording', () => {
   test('a read in flight, and an apply still saving, say reading', () => {
     expect(briefStatus({ ...base, read: { state: 'reading', chars: 6 } }).text).toBe('Reading your update…');
     expect(briefStatus({ ...base, applying: true }).text).toBe('Reading your update…');
+    // Sent, and the backend's settle wait has not yet started the read.
+    expect(briefStatus({ ...base, awaitingRead: true }).text).toBe('Reading your update…');
+  });
+
+  test('a read that finished beats the wait for one', () => {
+    const s = briefStatus({ ...base, awaitingRead: true, read: { state: 'done', chars: 6, cards: 2 } });
+    expect(s.text).toBe('Live Assist is using this · 2 cards');
   });
 
   test('a finished read says Live Assist is using it, with the card count', () => {

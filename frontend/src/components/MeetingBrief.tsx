@@ -12,7 +12,7 @@ import {
   ASSIST_BRIEF_LOADED_EVENT,
   type AssistBriefRead,
 } from '@/lib/live-assist';
-import { briefStatus, hasUnappliedEdits, isApplyShortcut, registerBriefFlush } from '@/lib/brief-stage';
+import { briefStatus, hasUnappliedEdits, isApplyShortcut, READ_WAIT_MS, registerBriefFlush } from '@/lib/brief-stage';
 
 const SAVE_DELAY_MS = 600;
 const SAVED_SHOWN_MS = 2500;
@@ -53,6 +53,8 @@ export function MeetingBrief({
   const [applyError, setApplyError] = useState<string | null>(null);
   const [read, setRead] = useState<AssistBriefRead | null>(null);
   const [saved, setSaved] = useState(false);
+  const [awaitingRead, setAwaitingRead] = useState(false);
+  const awaitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recordingRef = useRef(isRecording);
   recordingRef.current = isRecording;
@@ -97,9 +99,10 @@ export function MeetingBrief({
       if (autoOpenRef.current) setOpen(true);
     });
     // Only the newest read matters; one that was superseded is dropped.
-    const unlistenRead = listen<AssistBriefRead>(ASSIST_BRIEF_EVENT, (e) =>
-      setRead(e.payload.state === 'cancelled' ? null : e.payload),
-    );
+    const unlistenRead = listen<AssistBriefRead>(ASSIST_BRIEF_EVENT, (e) => {
+      setRead(e.payload.state === 'cancelled' ? null : e.payload);
+      if (e.payload.state !== 'cancelled') stopAwaiting();
+    });
     // Stop applies the staged edits first, so the meeting keeps them.
     const unregister = registerBriefFlush(async () => {
       if (hasUnappliedEdits(latest.current, appliedRef.current)) await apply();
@@ -111,9 +114,16 @@ export function MeetingBrief({
       unregister();
       if (saveTimer.current) clearTimeout(saveTimer.current);
       if (savedTimer.current) clearTimeout(savedTimer.current);
+      if (awaitTimer.current) clearTimeout(awaitTimer.current);
       if (hasUnappliedEdits(latest.current, appliedRef.current)) apply();
     };
   }, []);
+
+  const stopAwaiting = () => {
+    if (awaitTimer.current) clearTimeout(awaitTimer.current);
+    awaitTimer.current = null;
+    setAwaitingRead(false);
+  };
 
   const markApplied = (text: string) => {
     appliedRef.current = text;
@@ -130,6 +140,7 @@ export function MeetingBrief({
     setApplying(true);
     setApplyError(null);
     setRead(null);
+    stopAwaiting();
     try {
       await invoke('ai_assist_set_brief', { brief: text });
       markApplied(text);
@@ -137,6 +148,11 @@ export function MeetingBrief({
         setSaved(true);
         if (savedTimer.current) clearTimeout(savedTimer.current);
         savedTimer.current = setTimeout(() => setSaved(false), SAVED_SHOWN_MS);
+      } else if (text.trim() !== '') {
+        // The read starts after the backend's settle wait: say so until it
+        // reports (or give up if no read comes).
+        setAwaitingRead(true);
+        awaitTimer.current = setTimeout(stopAwaiting, READ_WAIT_MS);
       }
     } catch (e) {
       setApplyError(String(e));
@@ -170,7 +186,7 @@ export function MeetingBrief({
   }, [isRecording]);
 
   const dirty = hasUnappliedEdits(brief, applied);
-  const status = briefStatus({ recording: isRecording, draft: brief, applied, applying, applyError, read, saved });
+  const status = briefStatus({ recording: isRecording, draft: brief, applied, applying, awaitingRead, applyError, read, saved });
 
   // Earlier meetings matching the words typed (title or summary).
   useEffect(() => {

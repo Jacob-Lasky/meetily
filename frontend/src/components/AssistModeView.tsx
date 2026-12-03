@@ -126,7 +126,7 @@ export function AssistModeView({
         {!transcriptOpen && <TranscriptStrip onExpand={() => showTranscript(true)} />}
         <CompassStrip assist={assist} size="lg" />
         <AssistStatusLines assist={assist} isRecording={isRecording} />
-        <MeetingBrief defaultOpen={!isRecording} autoOpen={!isRecording} />
+        <MeetingBrief defaultOpen={!isRecording} autoOpen={!isRecording} isRecording={isRecording} />
         <div className="flex-1 overflow-y-auto px-6 pt-5 pb-36" data-testid="assist-mode-cards">
           {!isRecording ? (
             <p className="text-sm text-gray-500 text-center mt-10">Cards appear here, large, during a recording.</p>

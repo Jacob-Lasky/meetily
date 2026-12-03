@@ -75,7 +75,7 @@ export function LiveAssistPanel({
         </button>
       </div>
       <CompassStrip assist={assist} size="sm" />
-      <MeetingBrief defaultOpen={!isRecording} />
+      <MeetingBrief defaultOpen={!isRecording} isRecording={isRecording} />
       <AssistStatusLines assist={assist} isRecording={isRecording} />
       <div className="flex-1 overflow-y-auto p-3 space-y-2 pb-28">
         {!isRecording ? (

@@ -1,0 +1,84 @@
+// The meeting brief box while a call records (WORK-1155).
+//
+// Before a recording, typing autosaves (a quiet "Saved" confirms it). During
+// one, every save restarts the Live Assist read, so edits are STAGED and sent
+// on purpose (the "Update Live Assist" button, Ctrl/Cmd+Enter). This file is
+// the pure part: whether there is anything to send, the plain-words status
+// line, and the hook that applies staged edits before Stop.
+//
+// DO NOT autosave while recording: each save cancels the read in flight, so a
+// half-typed note could be read.
+
+import type { AssistBriefRead } from './live-assist';
+
+export type BriefTone = 'none' | 'pending' | 'busy' | 'ok' | 'error';
+
+export interface BriefStatus {
+  text: string;
+  tone: BriefTone;
+}
+
+export interface BriefStatusInput {
+  recording: boolean;
+  /** The box text. */
+  draft: string;
+  /** The text Live Assist (and the saved brief) holds. */
+  applied: string;
+  /** An apply (`ai_assist_set_brief`) is in flight. */
+  applying: boolean;
+  /** The apply failed; its message. */
+  applyError: string | null;
+  /** The latest brief read since the last apply, if any. */
+  read: AssistBriefRead | null;
+  /** Before a recording: the last autosave landed. */
+  saved: boolean;
+}
+
+/** Unsent edits during a recording: the button is enabled only then. */
+export function hasUnappliedEdits(draft: string, applied: string): boolean {
+  return draft !== applied;
+}
+
+export function briefStatus(i: BriefStatusInput): BriefStatus {
+  if (!i.recording) {
+    return i.saved ? { text: 'Saved', tone: 'ok' } : { text: '', tone: 'none' };
+  }
+  if (hasUnappliedEdits(i.draft, i.applied)) {
+    return i.applyError
+      ? { text: `Could not send: ${i.applyError}`, tone: 'error' }
+      : { text: 'Not sent yet', tone: 'pending' };
+  }
+  if (i.applying || i.read?.state === 'reading') {
+    return { text: 'Reading your update…', tone: 'busy' };
+  }
+  if (i.read?.state === 'error') {
+    return { text: i.read.message ?? 'Live Assist could not read the update', tone: 'error' };
+  }
+  if (i.applied.trim() === '') return { text: '', tone: 'none' };
+  const n = i.read?.state === 'done' ? i.read.cards : undefined;
+  const cards = n === undefined ? '' : ` · ${n} ${n === 1 ? 'card' : 'cards'}`;
+  return { text: `Live Assist is using this${cards}`, tone: 'ok' };
+}
+
+/** Ctrl+Enter (Cmd+Enter on macOS) sends the staged edits. */
+export function isApplyShortcut(e: { key: string; ctrlKey: boolean; metaKey: boolean }): boolean {
+  return e.key === 'Enter' && (e.ctrlKey || e.metaKey);
+}
+
+// Staged edits must reach the backend BEFORE Stop: the stopped call keeps the
+// brief that was saved at that moment with the meeting (stop_calls). The box
+// registers its flush here; the Stop button awaits it.
+type Flush = () => Promise<void>;
+const flushers = new Set<Flush>();
+
+export function registerBriefFlush(fn: Flush): () => void {
+  flushers.add(fn);
+  return () => {
+    flushers.delete(fn);
+  };
+}
+
+/** Apply every box's staged edits. Never throws: Stop must not be blocked. */
+export async function flushBriefBeforeStop(): Promise<void> {
+  await Promise.all([...flushers].map((f) => f().catch((e) => console.error('brief: could not apply before stop', e))));
+}

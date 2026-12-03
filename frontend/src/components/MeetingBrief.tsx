@@ -6,9 +6,16 @@ import { listen } from '@tauri-apps/api/event';
 import { toast } from 'sonner';
 import { ChevronDown, ChevronRight, ClipboardList, Plus, Search } from 'lucide-react';
 import { briefEntry, type EarlierMeeting } from '@/lib/ai-assist-settings';
-import { ASSIST_BRIEF_CLEARED_EVENT, ASSIST_BRIEF_LOADED_EVENT } from '@/lib/live-assist';
+import {
+  ASSIST_BRIEF_CLEARED_EVENT,
+  ASSIST_BRIEF_EVENT,
+  ASSIST_BRIEF_LOADED_EVENT,
+  type AssistBriefRead,
+} from '@/lib/live-assist';
+import { briefStatus, hasUnappliedEdits, isApplyShortcut, registerBriefFlush } from '@/lib/brief-stage';
 
 const SAVE_DELAY_MS = 600;
+const SAVED_SHOWN_MS = 2500;
 
 /**
  * This call's agenda, account and goals, sent with every assist call
@@ -16,17 +23,39 @@ const SAVE_DELAY_MS = 600;
  * their titles and summaries. When the recording stops the brief is saved
  * with that meeting and the box is cleared for the next call.
  *
+ * Before a recording, typing autosaves. While recording, edits are staged and
+ * sent by the "Update Live Assist" button (Ctrl/Cmd+Enter), because each save
+ * restarts the read; a status line says where the text is (WORK-1155).
+ *
  * `autoOpen` (default true) opens the box when it holds a brief. AI Assist
  * mode passes false during a call, which also closes a box left open before
  * the call, so the brief does not push the cards down (WORK-757).
  */
-export function MeetingBrief({ defaultOpen, autoOpen = true }: { defaultOpen: boolean; autoOpen?: boolean }) {
+export function MeetingBrief({
+  defaultOpen,
+  autoOpen = true,
+  isRecording,
+}: {
+  defaultOpen: boolean;
+  autoOpen?: boolean;
+  isRecording: boolean;
+}) {
   const [brief, setBrief] = useState('');
   const [open, setOpen] = useState(defaultOpen);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<EarlierMeeting[] | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef('');
+  // The text the backend holds: what Live Assist uses and the meeting keeps.
+  const [applied, setApplied] = useState('');
+  const appliedRef = useRef('');
+  const [applying, setApplying] = useState(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const [read, setRead] = useState<AssistBriefRead | null>(null);
+  const [saved, setSaved] = useState(false);
+  const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recordingRef = useRef(isRecording);
+  recordingRef.current = isRecording;
   const autoOpenRef = useRef(autoOpen);
   autoOpenRef.current = autoOpen;
   useEffect(() => {
@@ -37,6 +66,7 @@ export function MeetingBrief({ defaultOpen, autoOpen = true }: { defaultOpen: bo
     invoke<string>('ai_assist_get_brief')
       .then((b) => {
         latest.current = b;
+        markApplied(b);
         setBrief(b);
         if (b && autoOpenRef.current) setOpen(true);
       })
@@ -51,6 +81,8 @@ export function MeetingBrief({ defaultOpen, autoOpen = true }: { defaultOpen: bo
         saveTimer.current = null;
       }
       latest.current = '';
+      markApplied('');
+      setRead(null);
       setBrief('');
     });
     // A brief prepared from the calendar went into the empty box as a
@@ -60,33 +92,85 @@ export function MeetingBrief({ defaultOpen, autoOpen = true }: { defaultOpen: bo
     const unlistenLoaded = listen<{ brief: string }>(ASSIST_BRIEF_LOADED_EVENT, (e) => {
       if (latest.current.trim() !== '') return;
       latest.current = e.payload.brief;
+      markApplied(e.payload.brief);
       setBrief(e.payload.brief);
       if (autoOpenRef.current) setOpen(true);
+    });
+    // Only the newest read matters; one that was superseded is dropped.
+    const unlistenRead = listen<AssistBriefRead>(ASSIST_BRIEF_EVENT, (e) =>
+      setRead(e.payload.state === 'cancelled' ? null : e.payload),
+    );
+    // Stop applies the staged edits first, so the meeting keeps them.
+    const unregister = registerBriefFlush(async () => {
+      if (hasUnappliedEdits(latest.current, appliedRef.current)) await apply();
     });
     return () => {
       unlisten.then((un) => un());
       unlistenLoaded.then((un) => un());
-      if (saveTimer.current) {
-        clearTimeout(saveTimer.current);
-        flush(latest.current);
-      }
+      unlistenRead.then((un) => un());
+      unregister();
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      if (savedTimer.current) clearTimeout(savedTimer.current);
+      if (hasUnappliedEdits(latest.current, appliedRef.current)) apply();
     };
   }, []);
 
-  const flush = (text: string) =>
-    invoke('ai_assist_set_brief', { brief: text }).catch((e) =>
-      toast.error('Could not save the meeting brief', { description: String(e) }),
-    );
+  const markApplied = (text: string) => {
+    appliedRef.current = text;
+    setApplied(text);
+  };
+
+  // Send the box text to the backend (it saves it and restarts the read).
+  const apply = async () => {
+    const text = latest.current;
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    setApplying(true);
+    setApplyError(null);
+    setRead(null);
+    try {
+      await invoke('ai_assist_set_brief', { brief: text });
+      markApplied(text);
+      if (!recordingRef.current) {
+        setSaved(true);
+        if (savedTimer.current) clearTimeout(savedTimer.current);
+        savedTimer.current = setTimeout(() => setSaved(false), SAVED_SHOWN_MS);
+      }
+    } catch (e) {
+      setApplyError(String(e));
+      toast.error('Could not save the meeting brief', { description: String(e) });
+    } finally {
+      setApplying(false);
+    }
+  };
 
   const change = (text: string) => {
     latest.current = text;
     setBrief(text);
+    setSaved(false);
+    setApplyError(null);
     if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+    // While recording the edit waits for the button: a save restarts the read.
+    if (recordingRef.current) return;
     saveTimer.current = setTimeout(() => {
       saveTimer.current = null;
-      flush(text);
+      apply();
     }, SAVE_DELAY_MS);
   };
+
+  // A recording starts: pending autosave goes now, so the call opens on the
+  // text in the box. One that ends with unsent edits sends them (Stop already
+  // did, through the registered flush; this covers a stop from the tray).
+  useEffect(() => {
+    if (hasUnappliedEdits(latest.current, appliedRef.current)) apply();
+    setRead(null);
+  }, [isRecording]);
+
+  const dirty = hasUnappliedEdits(brief, applied);
+  const status = briefStatus({ recording: isRecording, draft: brief, applied, applying, applyError, read, saved });
 
   // Earlier meetings matching the words typed (title or summary).
   useEffect(() => {
@@ -131,7 +215,38 @@ export function MeetingBrief({ defaultOpen, autoOpen = true }: { defaultOpen: bo
             placeholder="Agenda, account, who is on the call, what you want out of it…"
             value={brief}
             onChange={(e) => change(e.target.value)}
+            onKeyDown={(e) => {
+              if (isRecording && isApplyShortcut(e)) {
+                e.preventDefault();
+                if (dirty && !applying) apply();
+              }
+            }}
           />
+          <div className="flex items-center gap-2 min-h-[1.75rem]">
+            {isRecording && (
+              <button
+                className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:bg-gray-200 disabled:text-gray-500"
+                disabled={!dirty || applying}
+                onClick={() => apply()}
+                title="Send these edits to Live Assist (Ctrl+Enter)"
+              >
+                Update Live Assist
+              </button>
+            )}
+            <p
+              role="status"
+              data-testid="brief-status"
+              className={
+                status.tone === 'error'
+                  ? 'text-[11px] text-red-600'
+                  : status.tone === 'pending'
+                    ? 'text-[11px] font-medium text-amber-600'
+                    : 'text-[11px] text-gray-600'
+              }
+            >
+              {status.text}
+            </p>
+          </div>
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2 top-2" />
             <input
@@ -169,7 +284,9 @@ export function MeetingBrief({ defaultOpen, autoOpen = true }: { defaultOpen: bo
             </ul>
           )}
           <p className="text-[11px] text-gray-500">
-            Sent with every card. Saved with the meeting and cleared when the recording stops.
+            {isRecording
+              ? 'Edits are sent when you press Update Live Assist. Saved with the meeting and cleared when the recording stops.'
+              : 'Sent with every card. Saved with the meeting and cleared when the recording stops.'}
           </p>
         </div>
       )}

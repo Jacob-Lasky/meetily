@@ -1,5 +1,6 @@
 'use client';
 
+import { flushBriefBeforeStop } from '@/lib/brief-stage';
 import type { StopOutcome } from '@/services/recordingService';
 
 import { invoke } from '@tauri-apps/api/core';
@@ -152,6 +153,9 @@ export const RecordingControls: React.FC<RecordingControlsProps> = ({
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const savePath = `${dataDir}/recording-${timestamp}.wav`;
       console.log('Saving recording to:', savePath);
+      // Edits staged in the meeting brief go to the backend first: Stop keeps
+      // the brief saved at that moment with the meeting (WORK-1155).
+      await flushBriefBeforeStop();
       console.log('About to call stop_recording command');
       const result = await invoke<StopOutcome>('stop_recording', {
         args: {

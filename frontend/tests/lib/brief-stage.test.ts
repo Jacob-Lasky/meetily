@@ -1,0 +1,125 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+  briefStatus,
+  type BriefStatusInput,
+  flushBriefBeforeStop,
+  hasUnappliedEdits,
+  isApplyShortcut,
+  registerBriefFlush,
+} from '../../src/lib/brief-stage';
+
+const base: BriefStatusInput = {
+  recording: true,
+  draft: 'agenda',
+  applied: 'agenda',
+  applying: false,
+  applyError: null,
+  read: null,
+  saved: false,
+};
+
+describe('brief staging while recording', () => {
+  test('only a changed box has anything to send', () => {
+    expect(hasUnappliedEdits('a', 'a')).toBe(false);
+    expect(hasUnappliedEdits('a b', 'a')).toBe(true);
+    expect(hasUnappliedEdits('', 'a')).toBe(true);
+  });
+
+  test('an unsent edit says so, even over a finished read', () => {
+    const s = briefStatus({ ...base, draft: 'agenda + note', read: { state: 'done', chars: 6, cards: 2 } });
+    expect(s).toEqual({ text: 'Not sent yet', tone: 'pending' });
+  });
+
+  test('a read in flight, and an apply still saving, say reading', () => {
+    expect(briefStatus({ ...base, read: { state: 'reading', chars: 6 } }).text).toBe('Reading your update…');
+    expect(briefStatus({ ...base, applying: true }).text).toBe('Reading your update…');
+  });
+
+  test('a finished read says Live Assist is using it, with the card count', () => {
+    expect(briefStatus({ ...base, read: { state: 'done', chars: 6, cards: 3 } }).text).toBe('Live Assist is using this · 3 cards');
+    expect(briefStatus({ ...base, read: { state: 'done', chars: 6, cards: 1 } }).text).toBe('Live Assist is using this · 1 card');
+    expect(briefStatus({ ...base, read: { state: 'done', chars: 6, cards: 0 } }).text).toBe('Live Assist is using this · 0 cards');
+  });
+
+  test('a clean box with no read yet is still the text Live Assist uses', () => {
+    expect(briefStatus(base).text).toBe('Live Assist is using this');
+  });
+
+  test('a read error shows its message', () => {
+    const s = briefStatus({ ...base, read: { state: 'error', chars: 6, message: 'model timed out' } });
+    expect(s).toEqual({ text: 'model timed out', tone: 'error' });
+  });
+
+  test('a failed send keeps the edit unsent and says why', () => {
+    const s = briefStatus({ ...base, draft: 'x', applyError: 'too long' });
+    expect(s.tone).toBe('error');
+    expect(s.text).toContain('too long');
+  });
+
+  test('an empty clean box has no status', () => {
+    expect(briefStatus({ ...base, draft: '', applied: '' }).text).toBe('');
+  });
+});
+
+describe('brief before a recording', () => {
+  test('autosave shows a quiet Saved only after it landed', () => {
+    const pre = { ...base, recording: false };
+    expect(briefStatus({ ...pre, saved: true })).toEqual({ text: 'Saved', tone: 'ok' });
+    expect(briefStatus({ ...pre, draft: 'typing' }).text).toBe('');
+  });
+});
+
+describe('apply shortcut', () => {
+  test('Ctrl+Enter and Cmd+Enter, not plain Enter', () => {
+    expect(isApplyShortcut({ key: 'Enter', ctrlKey: true, metaKey: false })).toBe(true);
+    expect(isApplyShortcut({ key: 'Enter', ctrlKey: false, metaKey: true })).toBe(true);
+    expect(isApplyShortcut({ key: 'Enter', ctrlKey: false, metaKey: false })).toBe(false);
+    expect(isApplyShortcut({ key: 'a', ctrlKey: true, metaKey: false })).toBe(false);
+  });
+});
+
+describe('apply before stop (no lost notes)', () => {
+  let off: (() => void)[] = [];
+  afterEach(() => {
+    off.forEach((f) => f());
+    off = [];
+  });
+
+  test('every registered box is flushed, and Stop waits for it', async () => {
+    const calls: string[] = [];
+    off.push(
+      registerBriefFlush(async () => {
+        await Promise.resolve();
+        calls.push('a');
+      }),
+      registerBriefFlush(async () => {
+        calls.push('b');
+      }),
+    );
+    await flushBriefBeforeStop();
+    expect(calls.sort()).toEqual(['a', 'b']);
+  });
+
+  test('a failing flush does not block Stop or the others', async () => {
+    const calls: string[] = [];
+    off.push(
+      registerBriefFlush(async () => {
+        throw new Error('store busy');
+      }),
+      registerBriefFlush(async () => {
+        calls.push('ok');
+      }),
+    );
+    await flushBriefBeforeStop();
+    expect(calls).toEqual(['ok']);
+  });
+
+  test('an unregistered box is not flushed', async () => {
+    const calls: string[] = [];
+    registerBriefFlush(async () => {
+      calls.push('gone');
+    })();
+    await flushBriefBeforeStop();
+    expect(calls).toEqual([]);
+  });
+});

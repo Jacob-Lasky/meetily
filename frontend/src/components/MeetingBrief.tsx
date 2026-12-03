@@ -12,7 +12,15 @@ import {
   ASSIST_BRIEF_LOADED_EVENT,
   type AssistBriefRead,
 } from '@/lib/live-assist';
-import { briefStatus, hasUnappliedEdits, isApplyShortcut, READ_WAIT_MS, registerBriefFlush } from '@/lib/brief-stage';
+import {
+  briefStatus,
+  carryDraft,
+  hasUnappliedEdits,
+  isApplyShortcut,
+  READ_WAIT_MS,
+  registerBriefFlush,
+  takeCarriedDraft,
+} from '@/lib/brief-stage';
 
 const SAVE_DELAY_MS = 600;
 const SAVED_SHOWN_MS = 2500;
@@ -56,6 +64,7 @@ export function MeetingBrief({
   const [awaitingRead, setAwaitingRead] = useState(false);
   const awaitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inflight = useRef<Promise<void> | null>(null);
   const recordingRef = useRef(isRecording);
   recordingRef.current = isRecording;
   const autoOpenRef = useRef(autoOpen);
@@ -67,10 +76,13 @@ export function MeetingBrief({
   useEffect(() => {
     invoke<string>('ai_assist_get_brief')
       .then((b) => {
-        latest.current = b;
+        // A box that unmounted mid-call left its unsent edits: keep editing them.
+        const carried = takeCarriedDraft();
+        const draft = carried !== null && recordingRef.current ? carried : b;
+        latest.current = draft;
         markApplied(b);
-        setBrief(b);
-        if (b && autoOpenRef.current) setOpen(true);
+        setBrief(draft);
+        if (draft && autoOpenRef.current) setOpen(true);
       })
       .catch((e) => console.error('ai assist: could not load the brief', e));
     // Only the brief that was kept with the stopped meeting is cleared: a
@@ -105,6 +117,7 @@ export function MeetingBrief({
     });
     // Stop applies the staged edits first, so the meeting keeps them.
     const unregister = registerBriefFlush(async () => {
+      if (inflight.current) await inflight.current;
       if (hasUnappliedEdits(latest.current, appliedRef.current)) await apply();
     });
     return () => {
@@ -115,7 +128,14 @@ export function MeetingBrief({
       if (saveTimer.current) clearTimeout(saveTimer.current);
       if (savedTimer.current) clearTimeout(savedTimer.current);
       if (awaitTimer.current) clearTimeout(awaitTimer.current);
-      if (hasUnappliedEdits(latest.current, appliedRef.current)) apply();
+      if (hasUnappliedEdits(latest.current, appliedRef.current)) {
+        // Mid-recording a save would restart the read: hand the draft on.
+        if (recordingRef.current) {
+          carryDraft(latest.current, (text) => invoke<void>('ai_assist_set_brief', { brief: text }));
+        } else {
+          apply();
+        }
+      }
     };
   }, []);
 
@@ -131,7 +151,15 @@ export function MeetingBrief({
   };
 
   // Send the box text to the backend (it saves it and restarts the read).
-  const apply = async () => {
+  const apply = (): Promise<void> => {
+    const run = send();
+    inflight.current = run;
+    return run.finally(() => {
+      if (inflight.current === run) inflight.current = null;
+    });
+  };
+
+  const send = async () => {
     const text = latest.current;
     if (saveTimer.current) {
       clearTimeout(saveTimer.current);

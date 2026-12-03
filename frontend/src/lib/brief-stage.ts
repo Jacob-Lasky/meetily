@@ -51,6 +51,10 @@ export function hasUnappliedEdits(draft: string, applied: string): boolean {
 
 export function briefStatus(i: BriefStatusInput): BriefStatus {
   if (!i.recording) {
+    // A failed autosave stays visible: nothing retries it until the next edit.
+    if (i.applyError && hasUnappliedEdits(i.draft, i.applied)) {
+      return { text: `Not saved: ${i.applyError}`, tone: 'error' };
+    }
     return i.saved ? { text: 'Saved', tone: 'ok' } : { text: '', tone: 'none' };
   }
   if (hasUnappliedEdits(i.draft, i.applied)) {
@@ -88,7 +92,27 @@ export function registerBriefFlush(fn: Flush): () => void {
   };
 }
 
-/** Apply every box's staged edits. Never throws: Stop must not be blocked. */
+// A box that unmounts mid-recording (a layout switch, assist turned off) must
+// NOT save its draft then: that restarts the read. It hands the draft on: the
+// next box takes it, or Stop applies it.
+let carried: { draft: string; apply: (draft: string) => Promise<void> } | null = null;
+
+export function carryDraft(draft: string, apply: (draft: string) => Promise<void>): void {
+  carried = { draft, apply };
+}
+
+/** The draft a box left behind, if any; taking it clears it. */
+export function takeCarriedDraft(): string | null {
+  const draft = carried?.draft ?? null;
+  carried = null;
+  return draft;
+}
+
+/** Apply every box's staged edits and any carried draft. Never throws: Stop must not be blocked. */
 export async function flushBriefBeforeStop(): Promise<void> {
-  await Promise.all([...flushers].map((f) => f().catch((e) => console.error('brief: could not apply before stop', e))));
+  const left = carried;
+  carried = null;
+  const jobs = [...flushers].map((f) => f());
+  if (left) jobs.push(left.apply(left.draft));
+  await Promise.all(jobs.map((j) => j.catch((e) => console.error('brief: could not apply before stop', e))));
 }

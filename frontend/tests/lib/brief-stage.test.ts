@@ -2,10 +2,12 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import {
   briefStatus,
   type BriefStatusInput,
+  carryDraft,
   flushBriefBeforeStop,
   hasUnappliedEdits,
   isApplyShortcut,
   registerBriefFlush,
+  takeCarriedDraft,
 } from '../../src/lib/brief-stage';
 
 const base: BriefStatusInput = {
@@ -70,10 +72,43 @@ describe('brief staging while recording', () => {
 });
 
 describe('brief before a recording', () => {
+  test('a failed autosave stays visible', () => {
+    const s = briefStatus({ ...base, recording: false, draft: 'typed', applyError: 'too long' });
+    expect(s).toEqual({ text: 'Not saved: too long', tone: 'error' });
+  });
+
   test('autosave shows a quiet Saved only after it landed', () => {
     const pre = { ...base, recording: false };
     expect(briefStatus({ ...pre, saved: true })).toEqual({ text: 'Saved', tone: 'ok' });
     expect(briefStatus({ ...pre, draft: 'typing' }).text).toBe('');
+  });
+});
+
+describe('a draft left by a box that unmounted mid-call', () => {
+  test('the next box takes it once', () => {
+    carryDraft('edited', async () => {});
+    expect(takeCarriedDraft()).toBe('edited');
+    expect(takeCarriedDraft()).toBe(null);
+  });
+
+  test('Stop applies a draft nobody took, once', async () => {
+    const sent: string[] = [];
+    carryDraft('left behind', async (d) => {
+      sent.push(d);
+    });
+    await flushBriefBeforeStop();
+    await flushBriefBeforeStop();
+    expect(sent).toEqual(['left behind']);
+  });
+
+  test('a draft the next box took is not applied at Stop', async () => {
+    const sent: string[] = [];
+    carryDraft('taken', async (d) => {
+      sent.push(d);
+    });
+    takeCarriedDraft();
+    await flushBriefBeforeStop();
+    expect(sent).toEqual([]);
   });
 });
 
